@@ -8,7 +8,7 @@ use core::fmt::{Display, Formatter};
 
 use crate::default_config::VL51L1X_DEFAULT_CONFIGURATION;
 use crate::registers::*;
-use embedded_hal::blocking::i2c::{Write, WriteRead};
+use embedded_hal::i2c::I2c;
 
 pub const ADDR: u8 = 0x29;
 
@@ -32,9 +32,9 @@ impl<E> From<E> for Error<E> {
     }
 }
 
-impl<E: Display + Copy> Display for Error<E> {
+impl<E: Display> Display for Error<E> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        match *self {
+        match self {
             Error::I2C(error) => error.fmt(f),
             Error::InvalidTimingForDistanceMode => {
                 f.pad("timing unsupported for set distance mode")
@@ -158,16 +158,16 @@ impl Display for RangeStatus {
     }
 }
 
-impl<I2C, E> VL53L1X<I2C>
+impl<I2C> VL53L1X<I2C>
 where
-    I2C: WriteRead<Error = E> + Write<Error = E>,
+    I2C: I2c,
 {
     pub fn new(i2c: I2C, addr: u8) -> Self {
         Self { i2c, addr }
     }
 
     /// Returns the Boot state of the device.
-    pub fn boot_state(&mut self) -> Result<BootState, Error<E>> {
+    pub fn boot_state(&mut self) -> Result<BootState, Error<I2C::Error>> {
         let mut buffer = [0];
         self.i2c.write_read(
             self.addr,
@@ -184,7 +184,7 @@ where
 
     /// Loads the 45 (sic, actually 91) bytes of configuration values which
     /// initialize the sensor.
-    pub fn sensor_init(&mut self) -> Result<(), Error<E>> {
+    pub fn sensor_init(&mut self) -> Result<(), Error<I2C::Error>> {
         for reg in 0x2d..0x88u16 {
             let byte_offset = (reg - 0x2d) as usize;
 
@@ -205,7 +205,7 @@ where
     }
 
     /// Returns the current timing budget in ms.
-    pub fn get_timing_budget(&mut self) -> Result<TimingBudget, Error<E>> {
+    pub fn get_timing_budget(&mut self) -> Result<TimingBudget, Error<I2C::Error>> {
         let mut buffer = [0, 0];
 
         self.i2c.write_read(
@@ -235,7 +235,7 @@ where
     /// Programs the timing budget in ms. The predefined values are 15, 20,
     /// 50, 100, 200, and 500.
     /// This function must be called after the set_distance_mode.
-    pub fn set_timing_budget(&mut self, budget: TimingBudget) -> Result<(), Error<E>> {
+    pub fn set_timing_budget(&mut self, budget: TimingBudget) -> Result<(), Error<I2C::Error>> {
         let mode = self.get_distance_mode()?;
 
         let (a_hi, b_hi): (u16, u16) = match mode {
@@ -271,7 +271,7 @@ where
     pub fn set_inter_measurement(
         &mut self,
         period: fugit::MillisDurationU32,
-    ) -> Result<(), Error<E>> {
+    ) -> Result<(), Error<I2C::Error>> {
         let mut buffer = [0, 0];
         self.i2c.write_read(
             self.addr,
@@ -280,7 +280,7 @@ where
         )?;
 
         let clock_pll: u32 = u16::from_be_bytes(buffer) as u32 & 0x3ff;
-        let ticks = clock_pll * period.ticks() * 43 / 40; // 43/40 = 1.075, as in STM driver
+        let ticks = clock_pll * period.as_ticks() * 43 / 40; // 43/40 = 1.075, as in STM driver
 
         self.write_u32(VL53L1_SYSTEM__INTERMEASUREMENT_PERIOD, ticks)?;
 
@@ -288,7 +288,7 @@ where
     }
 
     /// Returns the current distance mode.
-    pub fn get_distance_mode(&mut self) -> Result<DistanceMode, Error<E>> {
+    pub fn get_distance_mode(&mut self) -> Result<DistanceMode, Error<I2C::Error>> {
         let mut buffer = [0];
 
         self.i2c.write_read(
@@ -307,7 +307,7 @@ where
     /// Programs the distance mode (1 = Short, 2 = Long). Short mode maximum
     /// distance is limited to 1.3 m but results in a better ambient immunity.
     /// Long mode can range up to 4 m in the dark with a timing budget of 200 ms.
-    pub fn set_distance_mode(&mut self, mode: DistanceMode) -> Result<(), Error<E>> {
+    pub fn set_distance_mode(&mut self, mode: DistanceMode) -> Result<(), Error<I2C::Error>> {
         let timing_budget = self.get_timing_budget()?;
 
         // Here be dragons
@@ -337,20 +337,20 @@ where
     /// Starts the ranging distance operation which is continuous. The clear
     /// interrupt has to be done after each "get data" to allow the interrupt
     /// to be raised when the next data are ready.
-    pub fn start_ranging(&mut self) -> Result<(), Error<E>> {
+    pub fn start_ranging(&mut self) -> Result<(), Error<I2C::Error>> {
         self.write_u8(SYSTEM__MODE_START, 0x40)?; /* Enable VL53L1X */
         Ok(())
     }
 
     /// Stops the ranging.
-    pub fn stop_ranging(&mut self) -> Result<(), Error<E>> {
+    pub fn stop_ranging(&mut self) -> Result<(), Error<I2C::Error>> {
         self.write_u8(SYSTEM__MODE_START, 0x00)?; /* Disable VL53L1X */
         Ok(())
     }
 
     /// Checks if the new ranging data are available by polling the dedicated
     /// register.
-    pub fn check_for_data_ready(&mut self) -> Result<bool, Error<E>> {
+    pub fn check_for_data_ready(&mut self) -> Result<bool, Error<I2C::Error>> {
         let polarity = self.get_interrupt_polarity()?;
 
         let mut buffer = [0];
@@ -361,7 +361,7 @@ where
     }
 
     /// Returns the distance measured by the sensor in mm.
-    pub fn get_distance(&mut self) -> Result<u16, Error<E>> {
+    pub fn get_distance(&mut self) -> Result<u16, Error<I2C::Error>> {
         let mut buffer = [0; 2];
 
         self.i2c.write_read(
@@ -374,7 +374,7 @@ where
     }
 
     /// Returns the ranging status error.
-    pub fn get_range_status(&mut self) -> Result<RangeStatus, Error<E>> {
+    pub fn get_range_status(&mut self) -> Result<RangeStatus, Error<I2C::Error>> {
         let mut buffer = [0];
 
         self.i2c.write_read(
@@ -404,14 +404,14 @@ where
 
     /// Clears the interrupt to be called after a ranging data reading, to arm
     /// the interrupt for the next data ready event.
-    pub fn clear_interrupt(&mut self) -> Result<(), Error<E>> {
+    pub fn clear_interrupt(&mut self) -> Result<(), Error<I2C::Error>> {
         self.write_u8(SYSTEM__INTERRUPT_CLEAR, 1)?;
         Ok(())
     }
 
     /// Returns the current interrupt polarity.
     /// 1 = active high (default), 0 = active low.
-    pub fn get_interrupt_polarity(&mut self) -> Result<u8, Error<E>> {
+    pub fn get_interrupt_polarity(&mut self) -> Result<u8, Error<I2C::Error>> {
         let mut buffer = [0];
         self.i2c
             .write_read(self.addr, &GPIO_HV_MUX__CTRL.to_be_bytes(), &mut buffer)?;
@@ -419,7 +419,7 @@ where
         Ok(((buffer[0] & 0x10) >> 4) ^ 1)
     }
 
-    fn write_u8(&mut self, register: Register, data: u8) -> Result<(), Error<E>> {
+    fn write_u8(&mut self, register: Register, data: u8) -> Result<(), Error<I2C::Error>> {
         let reg_bytes = register.to_be_bytes();
         self.i2c
             .write(self.addr, &[reg_bytes[0], reg_bytes[1], data])?;
@@ -427,7 +427,7 @@ where
         Ok(())
     }
 
-    fn write_u16(&mut self, register: Register, data: u16) -> Result<(), Error<E>> {
+    fn write_u16(&mut self, register: Register, data: u16) -> Result<(), Error<I2C::Error>> {
         let reg_bytes = register.to_be_bytes();
         let data_bytes = data.to_be_bytes();
         self.i2c.write(
@@ -438,7 +438,7 @@ where
         Ok(())
     }
 
-    fn write_u32(&mut self, register: Register, data: u32) -> Result<(), Error<E>> {
+    fn write_u32(&mut self, register: Register, data: u32) -> Result<(), Error<I2C::Error>> {
         let reg_bytes = register.to_be_bytes();
         let data_bytes = data.to_be_bytes();
         self.i2c.write(
